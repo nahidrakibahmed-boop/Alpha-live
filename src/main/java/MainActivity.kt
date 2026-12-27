@@ -37,9 +37,9 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private val handler = Handler(Looper.getMainLooper())
     private var overlay: ImageObjectFilterRender? = null
     private var prepared = false
-    private var width = 1280
-    private var height = 720
-    private var bitrate = 2_500_000
+    private var width = 1920
+    private var height = 1080
+    private var bitrate = 6_000_000
     private var page = 0
     private var scoreSize = 100
     private var moveX = 0f
@@ -55,9 +55,9 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var server: java.net.ServerSocket? = null
     private val pin = (1000..9999).random()
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val frames = ArrayDeque<ByteArray>()
+    private val frames = ArrayDeque<Pair<Long, ByteArray>>()
+    private val shot by lazy { Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888) }
     private var replay: ImageObjectFilterRender? = null
-    private var replayIndex = 0
     private var textOverlay: TextObjectFilterRender? = null
     private var imageOverlay: ImageObjectFilterRender? = null
 
@@ -102,7 +102,12 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         }
         val density = resources.displayMetrics.density
         root.addView(web, FrameLayout.LayoutParams((1920 * density).toInt(), (1080 * density).toInt()))
+        root.addView(View(this).apply { setBackgroundColor(Color.BLACK) })
         root.addView(surface)
+        root.post {
+            val w = minOf(root.width, root.height * 16 / 9)
+            surface.layoutParams = FrameLayout.LayoutParams(w, w * 9 / 16, Gravity.CENTER)
+        }
 
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -225,6 +230,10 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     private fun preview() {
+        if (!prepared && width == 1920) {
+            val ok = try { stream.prepareVideo(width, height, bitrate) } catch (e: Exception) { false }
+            if (!ok) { width = 1280; height = 720; bitrate = 2_500_000 }
+        }
         if (!prepared) prepared = stream.prepareVideo(width, height, bitrate) && stream.prepareAudio(44100, true, 128_000)
         if (prepared && !stream.isOnPreview && surface.holder.surface.isValid) stream.startPreview(surface)
     }
@@ -269,7 +278,6 @@ class MainActivity : ComponentActivity(), ConnectChecker {
 
     private fun clearOverlays() {
         handler.removeCallbacks(snapshot)
-        handler.removeCallbacks(player)
         replay = null
         stream.getGlInterface().clearFilters()
         overlay = null
@@ -442,42 +450,26 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         say("Score card $scoreSize%")
     }
 
-    // keeps the last 15 seconds as compressed 720p pictures, 10 a second
+    // keeps the last 15 seconds, about 15 pictures a second, with their times
     private val recorder = object : Runnable {
         override fun run() {
             if (recording && !copying && replay == null && stream.isOnPreview && surface.holder.surface.isValid) {
                 copying = true
-                val frame = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
-                PixelCopy.request(surface, frame, { result ->
+                val time = SystemClock.uptimeMillis()
+                PixelCopy.request(surface, shot, { result ->
                     if (result != PixelCopy.SUCCESS || worker.isShutdown) copying = false
                     else worker.execute {
                         val bytes = java.io.ByteArrayOutputStream()
-                        frame.compress(Bitmap.CompressFormat.JPEG, 80, bytes)
+                        shot.compress(Bitmap.CompressFormat.JPEG, 85, bytes)
                         handler.post {
-                            frames.addLast(bytes.toByteArray())
-                            if (frames.size > 150) frames.removeFirst()
+                            frames.addLast(time to bytes.toByteArray())
+                            while (time - frames.first().first > 15_000) frames.removeFirst()
                             copying = false
                         }
                     }
                 }, handler)
             }
-            handler.postDelayed(this, 100)
-        }
-    }
-
-    private val player = object : Runnable {
-        override fun run() {
-            val filter = replay ?: return
-            if (replayIndex < frames.size) {
-                val data = frames.elementAt(replayIndex++)
-                filter.setImage(BitmapFactory.decodeByteArray(data, 0, data.size))
-                handler.postDelayed(this, 100)
-            } else {
-                stream.getGlInterface().removeFilter(filter)
-                replay = null
-                frames.clear()
-                say("Replay shesh")
-            }
+            handler.postDelayed(this, 66)
         }
     }
 
@@ -487,14 +479,33 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             return say("Replay record on. Pore abar Replay chapun")
         }
         if (replay != null || frames.isEmpty()) return
-        replayIndex = 0
-        replay = ImageObjectFilterRender().also {
-            stream.getGlInterface().addFilter(it)
-            it.setScale(100f, 100f)
-            it.setPosition(TranslateTo.CENTER)
-        }
+        val filter = ImageObjectFilterRender()
+        stream.getGlInterface().addFilter(filter)
+        filter.setScale(100f, 100f)
+        filter.setPosition(0f, 0f)
+        replay = filter
         say("REPLAY")
-        handler.post(player)
+        playFrame(filter, frames.toList(), 0, SystemClock.uptimeMillis())
+    }
+
+    // decodes in the background and shows each picture at its real time
+    private fun playFrame(filter: ImageObjectFilterRender, list: List<Pair<Long, ByteArray>>, i: Int, start: Long) {
+        if (replay !== filter) return
+        if (i >= list.size) {
+            stream.getGlInterface().removeFilter(filter)
+            replay = null
+            frames.clear()
+            return say("Replay shesh")
+        }
+        worker.execute {
+            val picture = BitmapFactory.decodeByteArray(list[i].second, 0, list[i].second.size)
+            handler.postAtTime({
+                if (replay === filter) {
+                    filter.setImage(picture)
+                    playFrame(filter, list, i + 1, start)
+                }
+            }, start + list[i].first - list[0].first)
+        }
     }
 
     private fun showScore(address: String) {
