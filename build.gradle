@@ -1,0 +1,27 @@
+plugins {
+  id 'com.android.application' version '8.7.3'
+  id 'org.jetbrains.kotlin.android' version '2.1.0'
+}
+def FB_APP_ID = "YOUR_APP_ID"
+def FB_CLIENT_TOKEN = "YOUR_CLIENT_TOKEN"
+android {
+  namespace 'com.alpha.studio'
+  compileSdk 35
+  defaultConfig {
+    applicationId 'com.alpha.studio'
+    minSdk 24
+    targetSdk 34
+    versionCode 1
+    versionName '1.0'
+    resValue 'string', 'facebook_app_id', FB_APP_ID
+    resValue 'string', 'facebook_client_token', FB_CLIENT_TOKEN
+    resValue 'string', 'fb_login_protocol_scheme', "fb" + FB_APP_ID
+  }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+  kotlinOptions { jvmTarget = '17' }
+}
+dependencies {
+  implementation 'com.github.pedroSG94.RootEncoder:library:2.5.4'
+  implementation 'com.facebook.android:facebook-login:18.0.3'
+  implementation 'androidx.activity:activity-ktx:1.9.3'
+}
