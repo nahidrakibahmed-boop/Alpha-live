@@ -47,9 +47,10 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var moving = false
     private var lastX = 0f
     private var lastY = 0f
-    private var lastDraw = 0L
     private var copying = false
-    private val pixels = IntArray(480 * 540)
+    private var lastKey = 0
+    private var recording = false
+    private val pixels = IntArray(480 * 270)
     private var scoreHidden = false
     private var server: java.net.ServerSocket? = null
     private val pin = (1000..9999).random()
@@ -89,23 +90,18 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
-                    val z = 1f / resources.displayMetrics.density
-                    view.evaluateJavascript("(function(){var m=document.querySelector('meta[name=viewport]');" +
-                        "if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}" +
-                        "m.content='width=1920,initial-scale=$z,minimum-scale=$z,maximum-scale=$z';window.dispatchEvent(new Event('resize'));})()", null)
-                }
-            }
+            webViewClient = WebViewClient()
             pivotX = 0f
             pivotY = 0f
-            scaleX = 0.3f
-            scaleY = 0.3f
+            scaleX = 0.3f / resources.displayMetrics.density
+            scaleY = scaleX
             setBackgroundColor(Color.TRANSPARENT)
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
+            settings.mediaPlaybackRequiresUserGesture = false
         }
-        root.addView(web, FrameLayout.LayoutParams(1920, 1080))
+        val density = resources.displayMetrics.density
+        root.addView(web, FrameLayout.LayoutParams((1920 * density).toInt(), (1080 * density).toInt()))
         root.addView(surface)
 
         val d = resources.displayMetrics.density
@@ -164,7 +160,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             moving = !moving
             say(if (moving) "Move on: score card drag korun. Abar Move chaplei off" else "Move off")
         }
-        button(zoom, "Full") { scoreSize = 100; moveX = 0f; moveY = 0f; renderScore(); say("Card reset") }
+        button(zoom, "Full") { scoreSize = 100; moveX = 0f; moveY = 0f; placeScore(); say("Card reset") }
         root.addView(zoom, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
 
         status = TextView(this).apply { setPadding(dp(16), dp(20), 0, 0); text = "Alpha Studio"; setTextColor(Color.WHITE) }
@@ -208,9 +204,8 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             if (event.action == MotionEvent.ACTION_MOVE) {
                 moveX += (event.x - lastX) * 1920f / view.width
                 moveY += (event.y - lastY) * 1080f / view.height
-                if (SystemClock.uptimeMillis() - lastDraw > 66) renderScore()
+                placeScore()
             }
-            if (event.action == MotionEvent.ACTION_UP) renderScore()
             lastX = event.x
             lastY = event.y
             true
@@ -278,6 +273,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         replay = null
         stream.getGlInterface().clearFilters()
         overlay = null
+        lastKey = 0
         textOverlay = null
         imageOverlay = null
     }
@@ -334,49 +330,35 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         say("Live bondho")
     }
 
-    // cuts the card out of the page, then places it without stretching or cutting it
+    // copies the whole page, only when it has changed
     private fun renderScore() {
         val filter = overlay ?: return
         if (web.width == 0) return
-        val small = Bitmap.createBitmap(480, 540, Bitmap.Config.ARGB_8888)
+        val toVideo = 1920f / web.width
+        val small = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
         val scan = Canvas(small)
-        scan.scale(0.25f, 0.25f)
+        scan.scale(toVideo / 4, toVideo / 4)
         web.draw(scan)
-        small.getPixels(pixels, 0, 480, 0, 0, 480, 540)
+        small.getPixels(pixels, 0, 480, 0, 0, 480, 270)
         small.recycle()
-        var left = 1920
-        var top = 2160
-        var right = 0
-        var bottom = 0
-        for (y in 0 until 540) for (x in 0 until 480) {
-            if (Color.alpha(pixels[y * 480 + x]) > 20) {
-                left = minOf(left, x * 4); right = maxOf(right, x * 4 + 4)
-                top = minOf(top, y * 4); bottom = maxOf(bottom, y * 4 + 4)
-            }
-        }
+        val key = pixels.contentHashCode()
+        if (key == lastKey) return
+        lastKey = key
         val frame = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
-        if (right > left && !scoreHidden) {
-            // same shape at every size and place: one scale for width and height
-            // shrink only when the page content is bigger than the video
-            val fit = minOf(1f, 1920f / (right - left), 1080f / (bottom - top))
-            val scale = fit * scoreSize / 100f
-            val w = (right - left) * scale
-            val h = (bottom - top) * scale
-            val startX = (left + right) / 2f - w / 2
-            val startY = bottom - h
-            // stop at the edges so that moving never cuts the card
-            val x = (startX + moveX).coerceIn(minOf(0f, 1920 - w), maxOf(0f, 1920 - w))
-            val y = (startY + moveY).coerceIn(minOf(0f, 1080 - h), maxOf(0f, 1080 - h))
-            moveX = x - startX
-            moveY = y - startY
-            val canvas = Canvas(frame)
-            canvas.translate(x, y)
-            canvas.scale(scale, scale)
-            canvas.translate(-left.toFloat(), -top.toFloat())
-            web.draw(canvas)
-        }
+        val canvas = Canvas(frame)
+        canvas.scale(toVideo, toVideo)
+        web.draw(canvas)
         filter.setImage(frame)
-        lastDraw = SystemClock.uptimeMillis()
+        placeScore()
+    }
+
+    // size and position of the whole layer; both sides use one scale, so no thinning
+    private fun placeScore() {
+        val filter = overlay ?: return
+        val size = scoreSize.toFloat()
+        filter.setScale(size, size)
+        filter.setPosition((100 - size) / 2 + moveX / 19.2f, 100 - size + moveY / 10.8f)
+        filter.setAlpha(if (scoreHidden) 0f else 1f)
     }
 
     private fun command(name: String) {
@@ -396,7 +378,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
                 if (mic.isMuted()) { mic.unMute(); say("Mic on") } else { mic.mute(); say("Mic off") }
             }
         }
-        renderScore()
+        placeScore()
     }
 
     // a small web page on this phone; another phone on the same Wi-Fi opens it
@@ -442,7 +424,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private val snapshot = object : Runnable {
         override fun run() {
             renderScore()
-            handler.postDelayed(this, 500)
+            handler.postDelayed(this, 700)
         }
     }
 
@@ -456,14 +438,14 @@ class MainActivity : ComponentActivity(), ConnectChecker {
 
     private fun resizeScore(step: Int) {
         scoreSize = (scoreSize + step).coerceIn(10, 200)
-        renderScore()
+        placeScore()
         say("Score card $scoreSize%")
     }
 
     // keeps the last 15 seconds as compressed 720p pictures, 10 a second
     private val recorder = object : Runnable {
         override fun run() {
-            if (!copying && replay == null && stream.isOnPreview && surface.holder.surface.isValid) {
+            if (recording && !copying && replay == null && stream.isOnPreview && surface.holder.surface.isValid) {
                 copying = true
                 val frame = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
                 PixelCopy.request(surface, frame, { result ->
@@ -500,6 +482,10 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     private fun playReplay() {
+        if (!recording) {
+            recording = true
+            return say("Replay record on. Pore abar Replay chapun")
+        }
         if (replay != null || frames.isEmpty()) return
         replayIndex = 0
         replay = ImageObjectFilterRender().also {
