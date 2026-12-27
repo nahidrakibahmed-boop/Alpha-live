@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var lastY = 0f
     private var lastDraw = 0L
     private var copying = false
-    private val pixels = IntArray(1920 * 1080)
+    private val pixels = IntArray(480 * 540)
     private var scoreHidden = false
     private var server: java.net.ServerSocket? = null
     private val pin = (1000..9999).random()
@@ -127,15 +127,39 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         val bar = LinearLayout(this)
         button(bar, "Quality", 80) { chooseQuality() }
         button(bar, "Replay", 80) { playReplay() }
-        liveButton = button(bar, "Ready", 180, true) {
+        liveButton = button(bar, "Ready", 140, true) {
             if (stream.isStreaming) stop() else choosePlatform()
         }
         button(bar, "Camera", 80) { (stream.videoSource as Camera2Source).switchCamera() }
+        button(bar, "Remote", 80) { remote() }
         root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
 
         val zoom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        button(zoom, "+") { resizeScore(10) }
-        button(zoom, "−") { resizeScore(-10) }
+        // tap: 1 step, hold: keeps going
+        fun hold(target: Button, step: Int) {
+            val repeat = object : Runnable {
+                override fun run() {
+                    resizeScore(step)
+                    handler.postDelayed(this, 100)
+                }
+            }
+            target.setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        view.isPressed = true
+                        resizeScore(step)
+                        handler.postDelayed(repeat, 400)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        view.isPressed = false
+                        handler.removeCallbacks(repeat)
+                    }
+                }
+                true
+            }
+        }
+        hold(button(zoom, "+") {}, 1)
+        hold(button(zoom, "−") {}, -1)
         button(zoom, "Move") {
             moving = !moving
             say(if (moving) "Move on: score card drag korun. Abar Move chaplei off" else "Move off")
@@ -314,24 +338,28 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private fun renderScore() {
         val filter = overlay ?: return
         if (web.width == 0) return
-        val page = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
-        web.draw(Canvas(page))
-        page.getPixels(pixels, 0, 1920, 0, 0, 1920, 1080)
-        page.recycle()
+        val small = Bitmap.createBitmap(480, 540, Bitmap.Config.ARGB_8888)
+        val scan = Canvas(small)
+        scan.scale(0.25f, 0.25f)
+        web.draw(scan)
+        small.getPixels(pixels, 0, 480, 0, 0, 480, 540)
+        small.recycle()
         var left = 1920
-        var top = 1080
+        var top = 2160
         var right = 0
         var bottom = 0
-        for (y in 0 until 1080 step 4) for (x in 0 until 1920 step 4) {
-            if (Color.alpha(pixels[y * 1920 + x]) > 20) {
-                left = minOf(left, x); right = maxOf(right, x + 4)
-                top = minOf(top, y); bottom = maxOf(bottom, y + 4)
+        for (y in 0 until 540) for (x in 0 until 480) {
+            if (Color.alpha(pixels[y * 480 + x]) > 20) {
+                left = minOf(left, x * 4); right = maxOf(right, x * 4 + 4)
+                top = minOf(top, y * 4); bottom = maxOf(bottom, y * 4 + 4)
             }
         }
         val frame = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         if (right > left && !scoreHidden) {
             // same shape at every size and place: one scale for width and height
-            val scale = scoreSize / 100f
+            // shrink only when the page content is bigger than the video
+            val fit = minOf(1f, 1920f / (right - left), 1080f / (bottom - top))
+            val scale = fit * scoreSize / 100f
             val w = (right - left) * scale
             val h = (bottom - top) * scale
             val startX = (left + right) / 2f - w / 2
@@ -353,8 +381,8 @@ class MainActivity : ComponentActivity(), ConnectChecker {
 
     private fun command(name: String) {
         when (name) {
-            "plus" -> resizeScore(10)
-            "minus" -> resizeScore(-10)
+            "plus" -> resizeScore(1)
+            "minus" -> resizeScore(-1)
             "full" -> { scoreSize = 100; moveX = 0f; moveY = 0f }
             "up" -> moveY -= 40f
             "down" -> moveY += 40f
@@ -388,7 +416,13 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private fun serve(socket: java.net.ServerSocket) = Thread {
         val names = listOf("plus", "minus", "full", "up", "down", "left", "right", "score", "replay", "camera", "mic")
         val html = "<meta name=viewport content='width=device-width'><h2>Alpha Studio</h2>" +
-            names.joinToString("") { "<button style='width:47%;height:64px;margin:1%' onclick=\"fetch('/$pin/$it')\">$it</button>" }
+            names.joinToString("") {
+                val events = if (it == "plus" || it == "minus")
+                    "onpointerdown=\"fetch('/$pin/$it');t=setInterval(()=>fetch('/$pin/$it'),200)\" " +
+                    "onpointerup=\"clearInterval(t)\" onpointerleave=\"clearInterval(t)\" onpointercancel=\"clearInterval(t)\""
+                else "onclick=\"fetch('/$pin/$it')\""
+                "<button style='width:47%;height:64px;margin:1%;touch-action:none;user-select:none' $events>$it</button>"
+            }
         while (!socket.isClosed) {
             try {
                 socket.accept().use { client ->
@@ -421,7 +455,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     private fun resizeScore(step: Int) {
-        scoreSize = (scoreSize + step).coerceIn(30, 200)
+        scoreSize = (scoreSize + step).coerceIn(10, 200)
         renderScore()
         say("Score card $scoreSize%")
     }
