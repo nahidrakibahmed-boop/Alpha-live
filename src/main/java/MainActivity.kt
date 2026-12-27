@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.*
+import android.graphics.drawable.GradientDrawable
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import com.pedro.encoder.input.gl.render.filters.`object`.TextObjectFilterRender
@@ -40,6 +41,10 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var height = 720
     private var bitrate = 2_500_000
     private var page = 0
+    private var scoreSize = 100
+    private val frames = ArrayDeque<Bitmap>()
+    private var replay: ImageObjectFilterRender? = null
+    private var replayIndex = 0
     private var textOverlay: TextObjectFilterRender? = null
     private var imageOverlay: ImageObjectFilterRender? = null
 
@@ -66,62 +71,87 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         stream = GenericStream(this, this)
         val root = FrameLayout(this)
         surface = SurfaceView(this)
-        root.addView(surface)
 
         // score card page, kept off screen and copied into the video
+        WebView.enableSlowWholeDocumentDraw()
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webViewClient = WebViewClient()
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-            translationX = 10000f
         }
-        root.addView(web, FrameLayout.LayoutParams(1280, 240))
+        root.addView(web, FrameLayout.LayoutParams(1280, 426))
+        root.addView(surface)
+
+        val d = resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        fun button(parent: LinearLayout, label: String, w: Int = 64, light: Boolean = false, action: () -> Unit) =
+            Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(if (light) Color.BLACK else Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(if (light) Color.WHITE else Color.argb(170, 40, 40, 40))
+                    cornerRadius = dp(32).toFloat()
+                }
+                setOnClickListener { action() }
+                parent.addView(this, LinearLayout.LayoutParams(dp(w), dp(56)).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) })
+            }
 
         val bar = LinearLayout(this)
-        fun button(text: String, action: () -> Unit) = Button(this).apply {
-            this.text = text
-            setOnClickListener { action() }
-            bar.addView(this)
+        button(bar, "Quality", 80) { chooseQuality() }
+        button(bar, "Replay", 80) { playReplay() }
+        liveButton = button(bar, "Ready", 180, true) {
+            if (stream.isStreaming) stop() else choosePlatform()
         }
-        button("Facebook") { facebookLogin() }
-        button("YouTube") { ask("YouTube stream key") { start("rtmps://a.rtmps.youtube.com:443/live2/$it") } }
-        button("Quality") { chooseQuality() }
-        liveButton = button("Stop") { stop() }
-        liveButton.isEnabled = false
-        status = TextView(this).apply { setPadding(24, 24, 24, 24); text = "Alpha Studio" }
-        root.addView(status)
-        root.addView(HorizontalScrollView(this).apply { addView(bar) },
-            FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-        val more = Button(this).apply { text = "⋮"; setOnClickListener { menu() } }
-        root.addView(more, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        button(bar, "Camera", 80) { (stream.videoSource as Camera2Source).switchCamera() }
+        root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
 
-        val studio = LinearLayout(this).apply { gravity = Gravity.CENTER; visibility = View.GONE }
-        fun tool(label: String, action: () -> Unit) = studio.addView(Button(this).apply {
-            text = label
-            setOnClickListener { action() }
+        val zoom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        button(zoom, "+") { resizeScore(10) }
+        button(zoom, "−") { resizeScore(-10) }
+        root.addView(zoom, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+
+        status = TextView(this).apply { setPadding(dp(16), dp(20), 0, 0); text = "Alpha Studio"; setTextColor(Color.WHITE) }
+        root.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        val more = LinearLayout(this)
+        button(more, "•••") { menu() }
+        root.addView(more, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+
+        val studio = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setBackgroundColor(Color.argb(190, 0, 0, 0))
+        }
+        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        button(tools, "Media", 90, true) { pickImage.launch("image/*") }
+        button(tools, "Text", 90, true) { ask("Screen e ki lekha thakbe?") { showText(it) } }
+        button(tools, "Widget", 90, true) { ask("Score card URL") { showScore(it) } }
+        button(tools, "Clear", 90, true) { clearOverlays() }
+        studio.addView(tools)
+        studio.addView(TextView(this).apply {
+            text = "My Studio"; textSize = 22f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
         })
-        tool("Media") { pickImage.launch("image/*") }
-        tool("Text") { ask("Screen e ki lekha thakbe?") { showText(it) } }
-        tool("Widget") { ask("Score card URL") { showScore(it) } }
-        tool("Clear") { clearOverlays() }
-        root.addView(studio, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        root.addView(studio, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
-        // drag right: My Studio, drag left: full screen only
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
                 if (abs(vx) < abs(vy)) return false
                 page = (page + if (vx > 0) 1 else -1).coerceIn(-1, 1)
                 studio.visibility = if (page == 1) View.VISIBLE else View.GONE
                 val controls = if (page == 0) View.VISIBLE else View.GONE
-                bar.visibility = controls
-                more.visibility = controls
+                listOf(bar, zoom, more).forEach { it.visibility = controls }
                 status.visibility = if (page == -1) View.GONE else View.VISIBLE
                 return true
             }
         })
-        surface.setOnTouchListener { _, event -> gestures.onTouchEvent(event); true }
+        val touch = View.OnTouchListener { _, event -> gestures.onTouchEvent(event); true }
+        surface.setOnTouchListener(touch)
+        studio.setOnTouchListener(touch)
+        handler.post(recorder)
 
         surface.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {
@@ -178,6 +208,8 @@ class MainActivity : ComponentActivity(), ConnectChecker {
 
     private fun clearOverlays() {
         handler.removeCallbacks(snapshot)
+        handler.removeCallbacks(player)
+        replay = null
         stream.getGlInterface().clearFilters()
         overlay = null
         textOverlay = null
@@ -227,12 +259,12 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private fun start(url: String) {
         if (!prepared || stream.isStreaming) return say("Ekhon start kora jabe na")
         stream.startStream(url)
-        liveButton.isEnabled = true
+        liveButton.text = "Stop"
     }
 
     private fun stop() {
         if (stream.isStreaming) stream.stopStream()
-        liveButton.isEnabled = false
+        liveButton.text = "Ready"
         say("Live bondho")
     }
 
@@ -247,12 +279,70 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         }
     }
 
-    private fun showScore(url: String) {
-        web.loadUrl(url)
+    private fun choosePlatform() {
+        AlertDialog.Builder(this).setTitle("Kothay live korben?")
+            .setItems(arrayOf("Facebook", "YouTube")) { _, i ->
+                if (i == 0) facebookLogin()
+                else ask("YouTube stream key") { start("rtmps://a.rtmps.youtube.com:443/live2/$it") }
+            }.show()
+    }
+
+    private fun resizeScore(step: Int) {
+        scoreSize = (scoreSize + step).coerceIn(20, 100)
+        overlay?.setScale(scoreSize.toFloat(), scoreSize * 0.33f)
+        overlay?.setPosition(TranslateTo.BOTTOM)
+        say("Score card $scoreSize%")
+    }
+
+    // keeps the last 8 seconds of the preview, 10 pictures a second
+    private val recorder = object : Runnable {
+        override fun run() {
+            if (replay == null && stream.isOnPreview && surface.holder.surface.isValid) {
+                val frame = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+                PixelCopy.request(surface, frame, { result ->
+                    if (result == PixelCopy.SUCCESS) {
+                        frames.addLast(frame)
+                        if (frames.size > 80) frames.removeFirst()
+                    }
+                }, handler)
+            }
+            handler.postDelayed(this, 100)
+        }
+    }
+
+    private val player = object : Runnable {
+        override fun run() {
+            val filter = replay ?: return
+            if (replayIndex < frames.size) {
+                filter.setImage(frames.elementAt(replayIndex++).copy(Bitmap.Config.ARGB_8888, false))
+                handler.postDelayed(this, 100)
+            } else {
+                stream.getGlInterface().removeFilter(filter)
+                replay = null
+                frames.clear()
+                say("Replay shesh")
+            }
+        }
+    }
+
+    private fun playReplay() {
+        if (replay != null || frames.isEmpty()) return
+        replayIndex = 0
+        replay = ImageObjectFilterRender().also {
+            stream.getGlInterface().addFilter(it)
+            it.setScale(100f, 100f)
+            it.setPosition(TranslateTo.CENTER)
+        }
+        say("REPLAY")
+        handler.post(player)
+    }
+
+    private fun showScore(address: String) {
+        web.loadUrl(if (address.startsWith("http")) address else "https://$address")
         if (overlay == null) {
             overlay = ImageObjectFilterRender().also {
                 stream.getGlInterface().addFilter(it)
-                it.setScale(100f, 33f)
+                it.setScale(scoreSize.toFloat(), scoreSize * 0.33f)
                 it.setPosition(TranslateTo.BOTTOM)
             }
             handler.post(snapshot)
@@ -282,7 +372,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(snapshot)
+        handler.removeCallbacksAndMessages(null)
         stream.release()
         super.onDestroy()
     }
