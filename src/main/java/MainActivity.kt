@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var lastY = 0f
     private var lastDraw = 0L
     private var copying = false
+    private val pixels = IntArray(1920 * 1080)
     private var scoreHidden = false
     private var server: java.net.ServerSocket? = null
     private val pin = (1000..9999).random()
@@ -88,13 +89,19 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    view.evaluateJavascript("(function(){var m=document.querySelector('meta[name=viewport]');" +
+                        "if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}" +
+                        "m.content='width=1920';window.dispatchEvent(new Event('resize'));})()", null)
+                }
+            }
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             setBackgroundColor(Color.TRANSPARENT)
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
         }
-        root.addView(web, FrameLayout.LayoutParams(1280, 720))
+        root.addView(web, FrameLayout.LayoutParams(1920, 1080))
         root.addView(surface)
 
         val d = resources.displayMetrics.density
@@ -171,8 +178,8 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         surface.setOnTouchListener { view, event ->
             if (!moving) return@setOnTouchListener touch.onTouch(view, event)
             if (event.action == MotionEvent.ACTION_MOVE) {
-                moveX += (event.x - lastX) * 1280f / view.width
-                moveY += (event.y - lastY) * 720f / view.height
+                moveX += (event.x - lastX) * 1920f / view.width
+                moveY += (event.y - lastY) * 1080f / view.height
                 if (SystemClock.uptimeMillis() - lastDraw > 66) renderScore()
             }
             if (event.action == MotionEvent.ACTION_UP) renderScore()
@@ -303,32 +310,38 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private fun renderScore() {
         val filter = overlay ?: return
         if (web.width == 0) return
-        val page = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val page = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         web.draw(Canvas(page))
-        val pixels = IntArray(1280 * 720)
-        page.getPixels(pixels, 0, 1280, 0, 0, 1280, 720)
-        var left = 1280
-        var top = 720
+        page.getPixels(pixels, 0, 1920, 0, 0, 1920, 1080)
+        page.recycle()
+        var left = 1920
+        var top = 1080
         var right = 0
         var bottom = 0
-        for (y in 0 until 720 step 3) for (x in 0 until 1280 step 3) {
-            if (Color.alpha(pixels[y * 1280 + x]) > 20) {
-                left = minOf(left, x); right = maxOf(right, x + 3)
-                top = minOf(top, y); bottom = maxOf(bottom, y + 3)
+        for (y in 0 until 1080 step 4) for (x in 0 until 1920 step 4) {
+            if (Color.alpha(pixels[y * 1920 + x]) > 20) {
+                left = minOf(left, x); right = maxOf(right, x + 4)
+                top = minOf(top, y); bottom = maxOf(bottom, y + 4)
             }
         }
-        val frame = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val frame = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         if (right > left && !scoreHidden) {
-            val card = android.graphics.Rect(left, top, minOf(right, 1280), minOf(bottom, 720))
-            val scale = minOf(1280f / card.width(), 720f / card.height()) * scoreSize / 100f
-            val w = card.width() * scale
-            val h = card.height() * scale
-            val x = ((1280 - w) / 2 + moveX).coerceIn(0f, maxOf(0f, 1280 - w))
-            val y = (720 - h + moveY).coerceIn(0f, maxOf(0f, 720 - h))
-            moveX = x - (1280 - w) / 2
-            moveY = y - (720 - h)
-            Canvas(frame).drawBitmap(page, card, android.graphics.RectF(x, y, x + w, y + h),
-                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+            val cardW = (right - left).toFloat()
+            val cardH = (bottom - top).toFloat()
+            val scale = minOf(1920f / cardW, 1080f / cardH) * scoreSize / 100f
+            val w = cardW * scale
+            val h = cardH * scale
+            val x = ((1920 - w) / 2 + moveX).coerceIn(0f, maxOf(0f, 1920 - w))
+            val y = (1080 - h + moveY).coerceIn(0f, maxOf(0f, 1080 - h))
+            moveX = x - (1920 - w) / 2
+            moveY = y - (1080 - h)
+            // draw the page again at the final size, so text stays sharp
+            val canvas = Canvas(frame)
+            canvas.clipRect(x, y, x + w, y + h)
+            canvas.translate(x, y)
+            canvas.scale(scale, scale)
+            canvas.translate(-left.toFloat(), -top.toFloat())
+            web.draw(canvas)
         }
         filter.setImage(frame)
         lastDraw = SystemClock.uptimeMillis()
@@ -391,7 +404,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private val snapshot = object : Runnable {
         override fun run() {
             renderScore()
-            handler.postDelayed(this, 500)
+            handler.postDelayed(this, 1000)
         }
     }
 
