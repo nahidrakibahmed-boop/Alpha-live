@@ -49,6 +49,9 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var lastY = 0f
     private var lastDraw = 0L
     private var copying = false
+    private var scoreHidden = false
+    private var server: java.net.ServerSocket? = null
+    private val pin = (1000..9999).random()
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val frames = ArrayDeque<ByteArray>()
     private var replay: ImageObjectFilterRender? = null
@@ -213,7 +216,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private fun menu() {
         val camera = stream.videoSource as Camera2Source
         val mic = stream.audioSource as MicrophoneSource
-        val items = arrayOf("Flash on/off", "Mic on/off", "Camera switch", "Focus auto (AF)", "Focus lock (MF)")
+        val items = arrayOf("Flash on/off", "Mic on/off", "Camera switch", "Focus auto (AF)", "Focus lock (MF)", "Remote control")
         AlertDialog.Builder(this).setItems(items) { _, i ->
             when (i) {
                 0 -> if (camera.isLanternEnabled()) camera.disableLantern()
@@ -222,6 +225,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
                 2 -> camera.switchCamera()
                 3 -> camera.enableAutoFocus()
                 4 -> camera.disableAutoFocus()
+                5 -> remote()
             }
         }.show()
     }
@@ -295,18 +299,94 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         say("Live bondho")
     }
 
-    // the whole page is drawn on a clear 16:9 frame, zoomed and moved inside it
+    // cuts the card out of the page, then places it without stretching or cutting it
     private fun renderScore() {
         val filter = overlay ?: return
         if (web.width == 0) return
-        val bitmap = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.translate(moveX, moveY)
-        canvas.scale(scoreSize / 100f, scoreSize / 100f, 640f, 720f)
-        web.draw(canvas)
-        filter.setImage(bitmap)
+        val page = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        web.draw(Canvas(page))
+        val pixels = IntArray(1280 * 720)
+        page.getPixels(pixels, 0, 1280, 0, 0, 1280, 720)
+        var left = 1280
+        var top = 720
+        var right = 0
+        var bottom = 0
+        for (y in 0 until 720 step 3) for (x in 0 until 1280 step 3) {
+            if (Color.alpha(pixels[y * 1280 + x]) > 20) {
+                left = minOf(left, x); right = maxOf(right, x + 3)
+                top = minOf(top, y); bottom = maxOf(bottom, y + 3)
+            }
+        }
+        val frame = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        if (right > left && !scoreHidden) {
+            val card = android.graphics.Rect(left, top, minOf(right, 1280), minOf(bottom, 720))
+            val scale = minOf(1280f / card.width(), 720f / card.height()) * scoreSize / 100f
+            val w = card.width() * scale
+            val h = card.height() * scale
+            val x = ((1280 - w) / 2 + moveX).coerceIn(0f, maxOf(0f, 1280 - w))
+            val y = (720 - h + moveY).coerceIn(0f, maxOf(0f, 720 - h))
+            moveX = x - (1280 - w) / 2
+            moveY = y - (720 - h)
+            Canvas(frame).drawBitmap(page, card, android.graphics.RectF(x, y, x + w, y + h),
+                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        }
+        filter.setImage(frame)
         lastDraw = SystemClock.uptimeMillis()
     }
+
+    private fun command(name: String) {
+        when (name) {
+            "plus" -> resizeScore(10)
+            "minus" -> resizeScore(-10)
+            "full" -> { scoreSize = 100; moveX = 0f; moveY = 0f }
+            "up" -> moveY -= 40f
+            "down" -> moveY += 40f
+            "left" -> moveX -= 40f
+            "right" -> moveX += 40f
+            "score" -> scoreHidden = !scoreHidden
+            "replay" -> playReplay()
+            "camera" -> (stream.videoSource as Camera2Source).switchCamera()
+            "mic" -> {
+                val mic = stream.audioSource as MicrophoneSource
+                if (mic.isMuted()) { mic.unMute(); say("Mic on") } else { mic.mute(); say("Mic off") }
+            }
+        }
+        renderScore()
+    }
+
+    // a small web page on this phone; another phone on the same Wi-Fi opens it
+    private fun remote() {
+        val socket = server ?: try {
+            java.net.ServerSocket(8080).also { server = it; serve(it) }
+        } catch (e: java.io.IOException) { return say("Remote chalu holo na") }
+        val addresses = java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .flatMap { it.inetAddresses.toList() }
+            .filter { it is java.net.Inet4Address && it.isSiteLocalAddress }
+            .joinToString("\n") { "http://${it.hostAddress}:${socket.localPort}/$pin" }
+        AlertDialog.Builder(this).setTitle("Onno mobile er browser e likhun")
+            .setMessage(addresses.ifEmpty { "Age Wi-Fi ba hotspot on korun" })
+            .setPositiveButton("OK", null).show()
+    }
+
+    private fun serve(socket: java.net.ServerSocket) = Thread {
+        val names = listOf("plus", "minus", "full", "up", "down", "left", "right", "score", "replay", "camera", "mic")
+        val html = "<meta name=viewport content='width=device-width'><h2>Alpha Studio</h2>" +
+            names.joinToString("") { "<button style='width:47%;height:64px;margin:1%' onclick=\"fetch('/$pin/$it')\">$it</button>" }
+        while (!socket.isClosed) {
+            try {
+                socket.accept().use { client ->
+                    client.soTimeout = 3000
+                    val path = client.getInputStream().bufferedReader().readLine()?.split(" ")?.getOrNull(1) ?: ""
+                    val allowed = path.startsWith("/$pin")
+                    val name = path.removePrefix("/$pin").trim('/')
+                    if (allowed && name in names) handler.post { command(name) }
+                    val body = if (allowed) html else "Wrong link"
+                    client.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n" +
+                        "Connection: close\r\n\r\n" + body).toByteArray())
+                }
+            } catch (e: java.io.IOException) { }
+        }
+    }.start()
 
     private val snapshot = object : Runnable {
         override fun run() {
@@ -324,7 +404,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     private fun resizeScore(step: Int) {
-        scoreSize = (scoreSize + step).coerceIn(30, 300)
+        scoreSize = (scoreSize + step).coerceIn(30, 100)
         renderScore()
         say("Score card $scoreSize%")
     }
@@ -417,6 +497,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         worker.shutdown()
+        server?.close()
         stream.release()
         super.onDestroy()
     }
