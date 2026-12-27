@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var lastY = 0f
     private var copying = false
     private var lastKey = 0
+    private var redrawPending = false
     private var recording = false
     private val pixels = IntArray(480 * 270)
     private var scoreHidden = false
@@ -349,24 +350,30 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         web.draw(scan)
         small.getPixels(pixels, 0, 480, 0, 0, 480, 270)
         small.recycle()
-        val key = pixels.contentHashCode()
+        val key = listOf(pixels.contentHashCode(), scoreSize, moveX, moveY, scoreHidden).hashCode()
         if (key == lastKey) return
         lastKey = key
         val frame = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(frame)
-        canvas.scale(toVideo, toVideo)
-        web.draw(canvas)
+        if (!scoreHidden) {
+            val scale = scoreSize / 100f
+            canvas.translate(960 * (1 - scale) + moveX, 1080 * (1 - scale) + moveY)
+            canvas.scale(scale * toVideo, scale * toVideo)
+            web.draw(canvas)
+        }
         filter.setImage(frame)
-        placeScore()
+        filter.setScale(100f, 100f)
+        filter.setPosition(0f, 0f)
     }
 
-    // size and position of the whole layer; both sides use one scale, so no thinning
+    // redraw soon; many taps or drag events become one redraw
     private fun placeScore() {
-        val filter = overlay ?: return
-        val size = scoreSize.toFloat()
-        filter.setScale(size, size)
-        filter.setPosition((100 - size) / 2 + moveX / 19.2f, 100 - size + moveY / 10.8f)
-        filter.setAlpha(if (scoreHidden) 0f else 1f)
+        if (redrawPending) return
+        redrawPending = true
+        handler.postDelayed({
+            redrawPending = false
+            renderScore()
+        }, 80)
     }
 
     private fun command(name: String) {
