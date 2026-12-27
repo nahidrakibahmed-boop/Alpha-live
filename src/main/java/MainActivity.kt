@@ -42,7 +42,15 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private var bitrate = 2_500_000
     private var page = 0
     private var scoreSize = 100
-    private val frames = ArrayDeque<Bitmap>()
+    private var moveX = 0f
+    private var moveY = 0f
+    private var moving = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastDraw = 0L
+    private var copying = false
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val frames = ArrayDeque<ByteArray>()
     private var replay: ImageObjectFilterRender? = null
     private var replayIndex = 0
     private var textOverlay: TextObjectFilterRender? = null
@@ -79,8 +87,11 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             settings.domStorageEnabled = true
             webViewClient = WebViewClient()
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
         }
-        root.addView(web, FrameLayout.LayoutParams(1280, 426))
+        root.addView(web, FrameLayout.LayoutParams(1280, 720))
         root.addView(surface)
 
         val d = resources.displayMetrics.density
@@ -111,6 +122,11 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         val zoom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         button(zoom, "+") { resizeScore(10) }
         button(zoom, "−") { resizeScore(-10) }
+        button(zoom, "Move") {
+            moving = !moving
+            say(if (moving) "Move on: score card drag korun. Abar Move chaplei off" else "Move off")
+        }
+        button(zoom, "Full") { scoreSize = 100; moveX = 0f; moveY = 0f; renderScore(); say("Full screen") }
         root.addView(zoom, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
 
         status = TextView(this).apply { setPadding(dp(16), dp(20), 0, 0); text = "Alpha Studio"; setTextColor(Color.WHITE) }
@@ -149,7 +165,18 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             }
         })
         val touch = View.OnTouchListener { _, event -> gestures.onTouchEvent(event); true }
-        surface.setOnTouchListener(touch)
+        surface.setOnTouchListener { view, event ->
+            if (!moving) return@setOnTouchListener touch.onTouch(view, event)
+            if (event.action == MotionEvent.ACTION_MOVE) {
+                moveX += (event.x - lastX) * 1280f / view.width
+                moveY += (event.y - lastY) * 720f / view.height
+                if (SystemClock.uptimeMillis() - lastDraw > 66) renderScore()
+            }
+            if (event.action == MotionEvent.ACTION_UP) renderScore()
+            lastX = event.x
+            lastY = event.y
+            true
+        }
         studio.setOnTouchListener(touch)
         handler.post(recorder)
 
@@ -268,14 +295,23 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         say("Live bondho")
     }
 
+    // the whole page is drawn on a clear 16:9 frame, zoomed and moved inside it
+    private fun renderScore() {
+        val filter = overlay ?: return
+        if (web.width == 0) return
+        val bitmap = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.translate(moveX, moveY)
+        canvas.scale(scoreSize / 100f, scoreSize / 100f, 640f, 720f)
+        web.draw(canvas)
+        filter.setImage(bitmap)
+        lastDraw = SystemClock.uptimeMillis()
+    }
+
     private val snapshot = object : Runnable {
         override fun run() {
-            if (web.width > 0) {
-                val bitmap = Bitmap.createBitmap(web.width, web.height, Bitmap.Config.ARGB_8888)
-                web.draw(Canvas(bitmap))
-                overlay?.setImage(bitmap)
-            }
-            handler.postDelayed(this, 2000)
+            renderScore()
+            handler.postDelayed(this, 500)
         }
     }
 
@@ -288,21 +324,27 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     private fun resizeScore(step: Int) {
-        scoreSize = (scoreSize + step).coerceIn(20, 100)
-        overlay?.setScale(scoreSize.toFloat(), scoreSize * 0.33f)
-        overlay?.setPosition(TranslateTo.BOTTOM)
+        scoreSize = (scoreSize + step).coerceIn(30, 300)
+        renderScore()
         say("Score card $scoreSize%")
     }
 
-    // keeps the last 8 seconds of the preview, 10 pictures a second
+    // keeps the last 15 seconds as compressed 720p pictures, 10 a second
     private val recorder = object : Runnable {
         override fun run() {
-            if (replay == null && stream.isOnPreview && surface.holder.surface.isValid) {
-                val frame = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+            if (!copying && replay == null && stream.isOnPreview && surface.holder.surface.isValid) {
+                copying = true
+                val frame = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
                 PixelCopy.request(surface, frame, { result ->
-                    if (result == PixelCopy.SUCCESS) {
-                        frames.addLast(frame)
-                        if (frames.size > 80) frames.removeFirst()
+                    if (result != PixelCopy.SUCCESS || worker.isShutdown) copying = false
+                    else worker.execute {
+                        val bytes = java.io.ByteArrayOutputStream()
+                        frame.compress(Bitmap.CompressFormat.JPEG, 80, bytes)
+                        handler.post {
+                            frames.addLast(bytes.toByteArray())
+                            if (frames.size > 150) frames.removeFirst()
+                            copying = false
+                        }
                     }
                 }, handler)
             }
@@ -314,7 +356,8 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         override fun run() {
             val filter = replay ?: return
             if (replayIndex < frames.size) {
-                filter.setImage(frames.elementAt(replayIndex++).copy(Bitmap.Config.ARGB_8888, false))
+                val data = frames.elementAt(replayIndex++)
+                filter.setImage(BitmapFactory.decodeByteArray(data, 0, data.size))
                 handler.postDelayed(this, 100)
             } else {
                 stream.getGlInterface().removeFilter(filter)
@@ -342,8 +385,8 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         if (overlay == null) {
             overlay = ImageObjectFilterRender().also {
                 stream.getGlInterface().addFilter(it)
-                it.setScale(scoreSize.toFloat(), scoreSize * 0.33f)
-                it.setPosition(TranslateTo.BOTTOM)
+                it.setScale(100f, 100f)
+                it.setPosition(TranslateTo.CENTER)
             }
             handler.post(snapshot)
         }
@@ -373,6 +416,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        worker.shutdown()
         stream.release()
         super.onDestroy()
     }
