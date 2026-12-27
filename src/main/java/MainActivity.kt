@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
 
     private fun facebookLogin() {
         val manager = LoginManager.getInstance()
-        manager.loginBehavior = LoginBehavior.WEB_ONLY
+        manager.setLoginBehavior(LoginBehavior.WEB_ONLY)
         manager.registerCallback(callbacks, object : FacebookCallback<LoginResult> {
             override fun onSuccess(result: LoginResult) = loadTargets(result.accessToken)
             override fun onCancel() = say("Login cancel")
