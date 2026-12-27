@@ -91,9 +91,10 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             settings.domStorageEnabled = true
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
+                    val z = 1f / resources.displayMetrics.density
                     view.evaluateJavascript("(function(){var m=document.querySelector('meta[name=viewport]');" +
                         "if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}" +
-                        "m.content='width=1920';window.dispatchEvent(new Event('resize'));})()", null)
+                        "m.content='width=1920,initial-scale=$z,minimum-scale=$z,maximum-scale=$z';window.dispatchEvent(new Event('resize'));})()", null)
                 }
             }
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -136,7 +137,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
             moving = !moving
             say(if (moving) "Move on: score card drag korun. Abar Move chaplei off" else "Move off")
         }
-        button(zoom, "Full") { scoreSize = 100; moveX = 0f; moveY = 0f; renderScore(); say("Full screen") }
+        button(zoom, "Full") { scoreSize = 100; moveX = 0f; moveY = 0f; renderScore(); say("Card reset") }
         root.addView(zoom, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
 
         status = TextView(this).apply { setPadding(dp(16), dp(20), 0, 0); text = "Alpha Studio"; setTextColor(Color.WHITE) }
@@ -326,18 +327,18 @@ class MainActivity : ComponentActivity(), ConnectChecker {
         }
         val frame = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         if (right > left && !scoreHidden) {
-            val cardW = (right - left).toFloat()
-            val cardH = (bottom - top).toFloat()
-            val scale = minOf(1920f / cardW, 1080f / cardH) * scoreSize / 100f
-            val w = cardW * scale
-            val h = cardH * scale
-            val x = ((1920 - w) / 2 + moveX).coerceIn(0f, maxOf(0f, 1920 - w))
-            val y = (1080 - h + moveY).coerceIn(0f, maxOf(0f, 1080 - h))
-            moveX = x - (1920 - w) / 2
-            moveY = y - (1080 - h)
-            // draw the page again at the final size, so text stays sharp
+            // same shape at every size and place: one scale for width and height
+            val scale = scoreSize / 100f
+            val w = (right - left) * scale
+            val h = (bottom - top) * scale
+            val startX = (left + right) / 2f - w / 2
+            val startY = bottom - h
+            // stop at the edges so that moving never cuts the card
+            val x = (startX + moveX).coerceIn(minOf(0f, 1920 - w), maxOf(0f, 1920 - w))
+            val y = (startY + moveY).coerceIn(minOf(0f, 1080 - h), maxOf(0f, 1080 - h))
+            moveX = x - startX
+            moveY = y - startY
             val canvas = Canvas(frame)
-            canvas.clipRect(x, y, x + w, y + h)
             canvas.translate(x, y)
             canvas.scale(scale, scale)
             canvas.translate(-left.toFloat(), -top.toFloat())
@@ -417,7 +418,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     }
 
     private fun resizeScore(step: Int) {
-        scoreSize = (scoreSize + step).coerceIn(30, 100)
+        scoreSize = (scoreSize + step).coerceIn(30, 200)
         renderScore()
         say("Score card $scoreSize%")
     }
