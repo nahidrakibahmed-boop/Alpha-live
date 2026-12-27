@@ -97,7 +97,10 @@ class MainActivity : ComponentActivity(), ConnectChecker {
                         "m.content='width=1920,initial-scale=$z,minimum-scale=$z,maximum-scale=$z';window.dispatchEvent(new Event('resize'));})()", null)
                 }
             }
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 0.3f
+            scaleY = 0.3f
             setBackgroundColor(Color.TRANSPARENT)
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
@@ -405,7 +408,7 @@ class MainActivity : ComponentActivity(), ConnectChecker {
     private val snapshot = object : Runnable {
         override fun run() {
             renderScore()
-            handler.postDelayed(this, 1000)
+            handler.postDelayed(this, 500)
         }
     }
 
